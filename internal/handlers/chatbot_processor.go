@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +17,10 @@ import (
 	"github.com/shridarpatil/whatomate/internal/contactutil"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
+	"gorm.io/gorm"
 )
+
+const chatbotSettingsFlowTokenPrefix = "chatbot_settings_"
 
 func redactURLForLog(raw string) string {
 	parsed, err := url.Parse(raw)
@@ -204,6 +208,12 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	// Clear chatbot tracking since client has replied
 	a.ClearContactChatbotTracking(contact.ID)
 
+	// Greeting and fallback flows are standalone. The submission is already
+	// saved above and should not trigger another automated message.
+	if messageType == "nfm_reply" && strings.HasPrefix(mapString(flowResponseData, "flow_token"), chatbotSettingsFlowTokenPrefix) {
+		return
+	}
+
 	// Check for active agent transfer - skip chatbot processing if transferred
 	if a.hasActiveAgentTransfer(account.OrganizationID, contact.ID) {
 		a.Log.Info("Contact has active agent transfer, skipping chatbot processing",
@@ -327,26 +337,8 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	// Send greeting message for new sessions (only if no flow was triggered)
 	if isNewSession && settings.DefaultResponse != "" {
 		a.Log.Info("New session - sending greeting message", "contact", contact.PhoneNumber)
-		if len(settings.GreetingButtons) > 0 {
-			greetingButtons := make([]map[string]any, 0)
-			for _, btn := range settings.GreetingButtons {
-				if btnMap, ok := btn.(map[string]any); ok {
-					greetingButtons = append(greetingButtons, btnMap)
-				}
-			}
-			if len(greetingButtons) > 0 {
-				if err := a.sendAndSaveInteractiveButtons(account, contact, settings.DefaultResponse, greetingButtons); err != nil {
-					a.Log.Error("Failed to send greeting buttons", "error", err, "contact", contact.PhoneNumber)
-				}
-			} else {
-				if err := a.sendAndSaveTextMessage(account, contact, settings.DefaultResponse); err != nil {
-					a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
-				}
-			}
-		} else {
-			if err := a.sendAndSaveTextMessage(account, contact, settings.DefaultResponse); err != nil {
-				a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
-			}
+		if err := a.sendChatbotSettingsMessage(account, contact, settings.DefaultResponse, settings.GreetingButtons); err != nil {
+			a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
 		}
 		a.logSessionMessage(session.ID, models.DirectionOutgoing, settings.DefaultResponse, "greeting")
 		return // After greeting, don't process further for new sessions
@@ -396,31 +388,41 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	// Greeting is already sent for new sessions above
 	if settings.FallbackMessage != "" && !isNewSession {
 		a.Log.Info("Sending fallback message", "response", settings.FallbackMessage)
-		if len(settings.FallbackButtons) > 0 {
-			fallbackButtons := make([]map[string]any, 0)
-			for _, btn := range settings.FallbackButtons {
-				if btnMap, ok := btn.(map[string]any); ok {
-					fallbackButtons = append(fallbackButtons, btnMap)
-				}
-			}
-			if len(fallbackButtons) > 0 {
-				if err := a.sendAndSaveInteractiveButtons(account, contact, settings.FallbackMessage, fallbackButtons); err != nil {
-					a.Log.Error("Failed to send fallback buttons", "error", err, "contact", contact.PhoneNumber)
-				}
-			} else {
-				if err := a.sendAndSaveTextMessage(account, contact, settings.FallbackMessage); err != nil {
-					a.Log.Error("Failed to send fallback message", "error", err, "contact", contact.PhoneNumber)
-				}
-			}
-		} else {
-			if err := a.sendAndSaveTextMessage(account, contact, settings.FallbackMessage); err != nil {
-				a.Log.Error("Failed to send fallback message", "error", err, "contact", contact.PhoneNumber)
-			}
+		if err := a.sendChatbotSettingsMessage(account, contact, settings.FallbackMessage, settings.FallbackButtons); err != nil {
+			a.Log.Error("Failed to send fallback message", "error", err, "contact", contact.PhoneNumber)
 		}
 		a.logSessionMessage(session.ID, models.DirectionOutgoing, settings.FallbackMessage, "fallback_response")
 	} else if !isNewSession {
 		a.Log.Info("No fallback message configured for existing session")
 	}
+}
+
+func (a *App) sendChatbotSettingsMessage(account *models.WhatsAppAccount, contact *models.Contact, body string, rawButtons models.JSONBArray) error {
+	buttons := make([]map[string]any, 0, len(rawButtons))
+	for _, raw := range rawButtons {
+		if button, ok := raw.(map[string]any); ok {
+			buttons = append(buttons, button)
+		}
+	}
+
+	if len(buttons) == 1 && strings.EqualFold(mapString(buttons[0], "type"), "flow") {
+		button := buttons[0]
+		flowID := strings.TrimSpace(mapString(button, "flow_id"))
+		flow, err := a.findPublishedWhatsAppFlow(account.OrganizationID, flowID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			a.Log.Warn("Chatbot WhatsApp Flow is unavailable", "flow_id", flowID, "org_id", account.OrganizationID)
+			return a.sendAndSaveTextMessage(account, contact, body)
+		}
+		if err != nil {
+			return fmt.Errorf("load chatbot WhatsApp Flow: %w", err)
+		}
+
+		token := chatbotSettingsFlowTokenPrefix + uuid.NewString()
+		return a.sendAndSaveFlowMessage(account, contact, flow.MetaFlowID, "", body,
+			strings.TrimSpace(mapString(button, "title")), token, firstWhatsAppFlowScreen(flow))
+	}
+
+	return a.sendAndSaveInteractiveButtons(account, contact, body, buttons)
 }
 
 // KeywordResponse holds the response content and optional buttons

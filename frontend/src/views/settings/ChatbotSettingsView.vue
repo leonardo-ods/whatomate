@@ -408,7 +408,7 @@ function removeEscalationUser(userId: string) {
                 />
                 <MessageButtonsEditor
                   :buttons="chatbotSettings.greeting_buttons"
-                  :allowed-types="['reply', 'url']"
+                  :allowed-types="['reply', 'url', 'flow']"
                   @update:buttons="chatbotSettings.greeting_buttons = $event"
                 />
               </div>
@@ -423,7 +423,7 @@ function removeEscalationUser(userId: string) {
                 />
                 <MessageButtonsEditor
                   :buttons="chatbotSettings.fallback_buttons"
-                  :allowed-types="['reply', 'url']"
+                  :allowed-types="['reply', 'url', 'flow']"
                   @update:buttons="chatbotSettings.fallback_buttons = $event"
                 />
               </div>

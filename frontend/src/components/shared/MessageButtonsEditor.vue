@@ -54,10 +54,19 @@ const publishedFlows = ref<{ meta_flow_id: string; name: string }[]>([])
 onMounted(async () => {
   if (!props.allowedTypes.includes('flow')) return
   try {
-    const res = await flowsService.list({ limit: 100 })
-    publishedFlows.value = (res.data?.flows || [])
-      .filter((f: any) => f.status === 'PUBLISHED' && f.meta_flow_id)
-      .map((f: any) => ({ meta_flow_id: f.meta_flow_id, name: f.name }))
+    const limit = 100
+    const flows: typeof publishedFlows.value = []
+    for (let page = 1; ; page++) {
+      const { data } = await flowsService.list({ status: 'PUBLISHED', limit, page })
+      const items = data?.flows ?? []
+      for (const flow of items) {
+        if (flow.status === 'PUBLISHED' && flow.meta_flow_id) {
+          flows.push({ meta_flow_id: flow.meta_flow_id, name: flow.name })
+        }
+      }
+      if (items.length < limit || page * limit >= (data?.total ?? Infinity)) break
+    }
+    publishedFlows.value = flows
   } catch {
     publishedFlows.value = []
   }
@@ -86,7 +95,7 @@ function addButton(type: ButtonType) {
   else if (type === 'voice_call') newButton.ttl_minutes = 15
   else if (type === 'flow') {
     newButton.flow_id = ''
-    if (!newButton.title) newButton.title = 'Open'
+    newButton.title = t('flowBuilder.openFlow', 'Open')
   }
   emitButtons([...props.buttons, newButton])
 }
@@ -117,7 +126,7 @@ function typeLabel(type?: string): string {
   if (type === 'url') return 'URL'
   if (type === 'phone') return t('flowBuilder.phoneButton', 'Phone')
   if (type === 'voice_call') return t('flowBuilder.voiceCallButton', 'Call')
-  if (type === 'flow') return t('flowBuilder.flowButton', 'Flow')
+  if (type === 'flow') return t('flowBuilder.flowButton', 'WhatsApp Flow')
   return t('flowBuilder.replyButton', 'Reply')
 }
 
@@ -185,7 +194,7 @@ function typeIcon(type?: string) {
           @click="addButton('flow')"
         >
           <Workflow :size="12" />
-          {{ $t('flowBuilder.flowButton', 'Flow') }}
+          {{ $t('flowBuilder.flowButton', 'WhatsApp Flow') }}
         </button>
       </div>
     </div>
@@ -258,11 +267,11 @@ function typeIcon(type?: string) {
         <div v-else-if="btn.type === 'flow'" class="vstack gap-1">
           <select
             :value="btn.flow_id || ''"
-            :aria-label="$t('flowBuilder.selectFlow', 'Select a published flow…')"
+            :aria-label="$t('flowBuilder.selectPublishedFlow', 'Select a published flow…')"
             :disabled="disabled"
             @change="updateButton(idx, { flow_id: ($event.target as HTMLSelectElement).value })"
           >
-            <option value="" disabled>{{ $t('flowBuilder.selectFlow', 'Select a published flow…') }}</option>
+            <option value="" disabled>{{ $t('flowBuilder.selectPublishedFlow', 'Select a published flow…') }}</option>
             <option v-for="f in publishedFlows" :key="f.meta_flow_id" :value="f.meta_flow_id">{{ f.name }}</option>
           </select>
           <small v-if="publishedFlows.length === 0" class="text-light">

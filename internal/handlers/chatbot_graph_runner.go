@@ -886,22 +886,7 @@ func (a *App) execChatWhatsAppFlow(node *ChatNode, ctx *chatNodeCtx) (nodeOutcom
 	firstScreen := ""
 	var waFlow models.WhatsAppFlow
 	if err := a.DB.Where("meta_flow_id = ?", flowID).First(&waFlow).Error; err == nil {
-		if len(waFlow.Screens) > 0 {
-			if screenMap, ok := waFlow.Screens[0].(map[string]any); ok {
-				if id, ok := screenMap["id"].(string); ok {
-					firstScreen = id
-				}
-			}
-		}
-		if firstScreen == "" && waFlow.FlowJSON != nil {
-			if screens, ok := waFlow.FlowJSON["screens"].([]any); ok && len(screens) > 0 {
-				if screenMap, ok := screens[0].(map[string]any); ok {
-					if id, ok := screenMap["id"].(string); ok {
-						firstScreen = id
-					}
-				}
-			}
-		}
+		firstScreen = firstWhatsAppFlowScreen(waFlow)
 	}
 
 	flowToken := fmt.Sprintf("chatbot_%s_%s_%d", ctx.session.ID.String(), node.ID, time.Now().UnixNano())

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/config"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -51,6 +52,96 @@ func createProcessorTestOrg(t *testing.T, app *App) (*models.Organization, *mode
 	org := testutil.CreateTestOrganization(t, app.DB)
 	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
 	return org, account
+}
+
+func TestProcessIncomingMessage_GreetingAndFallbackWhatsAppFlows(t *testing.T) {
+	app := newProcessorTestApp(t)
+	if app.Redis == nil {
+		t.Skip("TEST_REDIS_URL not set")
+	}
+	app.Config = &config.Config{}
+	t.Cleanup(app.wg.Wait)
+	org, account := createProcessorTestOrg(t, app)
+	sent := make(chan map[string]any, 4)
+	waServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		sent <- payload
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messages": []map[string]string{{"id": "wamid." + uuid.NewString()}},
+		})
+	}))
+	t.Cleanup(waServer.Close)
+	app.WhatsApp = whatsapp.NewWithBaseURL(app.Log, waServer.URL)
+
+	greetingFlow := models.WhatsAppFlow{
+		OrganizationID: org.ID, WhatsAppAccount: account.Name, MetaFlowID: "111",
+		Name: "Greeting", Status: "PUBLISHED",
+		Screens: models.JSONBArray{map[string]any{"id": "WELCOME"}},
+	}
+	fallbackFlow := models.WhatsAppFlow{
+		OrganizationID: org.ID, WhatsAppAccount: account.Name, MetaFlowID: "222",
+		Name: "Fallback", Status: "PUBLISHED",
+		FlowJSON: models.JSONB{"screens": []any{map[string]any{"id": "SUPPORT"}}},
+	}
+	require.NoError(t, app.DB.Create(&greetingFlow).Error)
+	require.NoError(t, app.DB.Create(&fallbackFlow).Error)
+
+	role := testutil.CreateTestRoleWithKeys(t, app.DB, org.ID, "chatbot-editor", []string{"settings.chatbot:write"})
+	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"enabled":          true,
+		"greeting_message": "Welcome!",
+		"greeting_buttons": []map[string]any{{"id": "btn_1", "type": "flow", "flow_id": "111", "title": "Get started"}},
+		"fallback_message": "Need help?",
+		"fallback_buttons": []map[string]any{{"id": "btn_1", "type": "flow", "flow_id": "222", "title": "Get support"}},
+	})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.UpdateChatbotSettings(req))
+	require.Equal(t, http.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+
+	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	sendInbound := func(raw string) {
+		t.Helper()
+		msg := IncomingTextMessage{From: contact.PhoneNumber, ID: "wamid." + uuid.NewString()}
+		require.NoError(t, json.Unmarshal([]byte(raw), &msg))
+		app.processIncomingMessageFull(account.PhoneID, msg, "")
+	}
+	sendInbound(`{"type":"text","text":{"body":"Hello"}}`)
+	sendInbound(`{"type":"text","text":{"body":"I need help"}}`)
+
+	require.Len(t, sent, 2)
+	var flowToken string
+	for _, want := range []struct{ flowID, cta, body, screen string }{
+		{"111", "Get started", "Welcome!", "WELCOME"},
+		{"222", "Get support", "Need help?", "SUPPORT"},
+	} {
+		payload := <-sent
+		require.Equal(t, "interactive", payload["type"])
+		interactive := payload["interactive"].(map[string]any)
+		assert.Equal(t, "flow", interactive["type"])
+		assert.Equal(t, want.body, interactive["body"].(map[string]any)["text"])
+		action := interactive["action"].(map[string]any)
+		assert.Equal(t, "flow", action["name"])
+		params := action["parameters"].(map[string]any)
+		assert.Equal(t, want.flowID, params["flow_id"])
+		assert.Equal(t, want.cta, params["flow_cta"])
+		assert.Equal(t, want.screen, params["flow_action_payload"].(map[string]any)["screen"])
+		flowToken = params["flow_token"].(string)
+	}
+
+	sendInbound(`{"type":"interactive","interactive":{"type":"nfm_reply","nfm_reply":{"body":"Sent","response_json":"{\"flow_token\":\"` + flowToken + `\"}"}}}`)
+	assert.Empty(t, sent, "a standalone submission must not reopen the fallback flow")
+
+	var saved []models.Message
+	require.NoError(t, app.DB.Where("contact_id = ? AND direction = ?", contact.ID, models.DirectionOutgoing).
+		Order("created_at").Find(&saved).Error)
+	require.Len(t, saved, 2)
+	assert.Equal(t, models.MessageTypeFlow, saved[0].MessageType)
+	assert.Equal(t, models.MessageTypeFlow, saved[1].MessageType)
 }
 
 // =============================================================================

@@ -724,11 +724,17 @@ func TestApp_Flows_Permissions(t *testing.T) {
 		role := testutil.CreateTestRoleWithKeys(t, app.DB, org.ID, "flow-perms", perms)
 		return testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
 	}
-	list := func(user *models.User) int {
+	listWithStatus := func(user *models.User, status string) int {
 		req := testutil.NewGETRequest(t)
 		testutil.SetAuthContext(req, org.ID, user.ID)
+		if status != "" {
+			testutil.SetQueryParam(req, "status", status)
+		}
 		require.NoError(t, app.ListFlows(req))
 		return testutil.GetResponseStatusCode(req)
+	}
+	list := func(user *models.User) int {
+		return listWithStatus(user, "")
 	}
 	create := func(user *models.User) int {
 		req := testutil.NewJSONRequest(t, map[string]any{"name": "nope"})
@@ -760,5 +766,13 @@ func TestApp_Flows_Permissions(t *testing.T) {
 		testutil.SetPathParam(req, "id", uuid.New().String())
 		require.NoError(t, app.PublishFlow(req))
 		assert.Equal(t, fasthttp.StatusForbidden, testutil.GetResponseStatusCode(req))
+	})
+
+	t.Run("chatbot settings editors can only list published flows", func(t *testing.T) {
+		user := userWith("settings.chatbot:write")
+		assert.Equal(t, fasthttp.StatusOK, listWithStatus(user, "PUBLISHED"))
+		assert.Equal(t, fasthttp.StatusForbidden, list(user))
+		assert.Equal(t, fasthttp.StatusForbidden, listWithStatus(user, "DRAFT"))
+		assert.Equal(t, fasthttp.StatusForbidden, create(user))
 	})
 }

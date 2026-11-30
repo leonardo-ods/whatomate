@@ -98,7 +98,7 @@ func validateInteractiveButtons(buttons []InteractiveButton) error {
 	if flows > 1 {
 		return fmt.Errorf("only one flow button is allowed per message")
 	}
-	if exclusive := voiceCalls + flows; exclusive > 0 && exclusive != len(buttons) {
+	if voiceCalls+flows > 0 && len(buttons) > 1 {
 		return fmt.Errorf("voice_call and flow buttons cannot be combined with other button types")
 	}
 	if phones > 0 {

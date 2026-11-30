@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,6 +11,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"gorm.io/gorm"
 )
 
 // ChatbotSettingsResponse represents the response for chatbot settings
@@ -344,8 +347,22 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 		if field.buttons == nil {
 			continue
 		}
-		if err := validateInteractiveButtons(interactiveButtonsFromMaps(*field.buttons)); err != nil {
+		buttons := interactiveButtonsFromMaps(*field.buttons)
+		if err := validateInteractiveButtons(buttons); err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, field.label+": "+err.Error(), nil, "")
+		}
+		for _, button := range buttons {
+			if !strings.EqualFold(button.Type, "flow") {
+				continue
+			}
+			flowID := strings.TrimSpace(button.FlowID)
+			if _, err := a.findPublishedWhatsAppFlow(orgID, flowID); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return r.SendErrorEnvelope(fasthttp.StatusBadRequest, field.label+": select a published WhatsApp Flow", nil, "")
+				}
+				a.Log.Error("Failed to validate chatbot WhatsApp Flow", "error", err, "flow_id", flowID)
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to validate WhatsApp Flow", nil, "")
+			}
 		}
 	}
 

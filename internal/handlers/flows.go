@@ -39,10 +39,42 @@ type FlowResponse struct {
 	UpdatedAt       string         `json:"updated_at"`
 }
 
-// ListFlows returns all flows for the organization. The template editor and
-// canned-response editor list them to attach a flow button.
+func (a *App) findPublishedWhatsAppFlow(orgID uuid.UUID, metaFlowID string) (models.WhatsAppFlow, error) {
+	var flow models.WhatsAppFlow
+	err := a.DB.Where("organization_id = ? AND meta_flow_id = ? AND status = ?", orgID, metaFlowID, "PUBLISHED").
+		First(&flow).Error
+	return flow, err
+}
+
+func firstWhatsAppFlowScreen(flow models.WhatsAppFlow) string {
+	if len(flow.Screens) > 0 {
+		if screen, ok := flow.Screens[0].(map[string]any); ok {
+			if id := mapString(screen, "id"); id != "" {
+				return id
+			}
+		}
+	}
+	if screens, ok := flow.FlowJSON["screens"].([]any); ok && len(screens) > 0 {
+		if screen, ok := screens[0].(map[string]any); ok {
+			return mapString(screen, "id")
+		}
+	}
+	return ""
+}
+
+// ListFlows returns flows for the organization. Editors use it to attach a
+// flow button to a template, a canned response, or a chatbot message.
 func (a *App) ListFlows(r *fastglue.Request) error {
-	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceFlowsWhatsApp, models.ActionRead}, Perm{models.ResourceTemplates, models.ActionWrite}, Perm{models.ResourceCannedResponses, models.ActionWrite})
+	status := string(r.RequestCtx.QueryArgs().Peek("status"))
+	perms := []Perm{
+		{models.ResourceFlowsWhatsApp, models.ActionRead},
+		{models.ResourceTemplates, models.ActionWrite},
+		{models.ResourceCannedResponses, models.ActionWrite},
+	}
+	if status == "PUBLISHED" {
+		perms = append(perms, Perm{models.ResourceSettingsChatbot, models.ActionWrite})
+	}
+	orgID, _, err := a.requireAnyAuth(r, perms...)
 	if err != nil {
 		return nil
 	}
@@ -51,7 +83,6 @@ func (a *App) ListFlows(r *fastglue.Request) error {
 
 	// Optional filters
 	accountName := string(r.RequestCtx.QueryArgs().Peek("account"))
-	status := string(r.RequestCtx.QueryArgs().Peek("status"))
 	search := string(r.RequestCtx.QueryArgs().Peek("search"))
 
 	query := a.DB.Where("organization_id = ?", orgID)

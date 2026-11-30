@@ -2866,6 +2866,21 @@ func TestApp_UpdateChatbotSettings_RejectsUnsendableButtons(t *testing.T) {
 			buttons: []map[string]any{{"id": "btn_1", "title": "This label is far too long for WhatsApp", "type": "reply"}},
 			wantMsg: `fallback_buttons: button title "This label is far too long for WhatsApp" exceeds 20 characters`,
 		},
+		{
+			name:    "greeting flow is unavailable",
+			field:   "greeting_buttons",
+			buttons: []map[string]any{{"id": "btn_1", "title": "Open", "type": "flow", "flow_id": "123"}},
+			wantMsg: "greeting_buttons: select a published WhatsApp Flow",
+		},
+		{
+			name:  "fallback flow mixed with a call button",
+			field: "fallback_buttons",
+			buttons: []map[string]any{
+				{"id": "btn_1", "title": "Open", "type": "flow", "flow_id": "123"},
+				{"id": "btn_2", "title": "Call", "type": "voice_call"},
+			},
+			wantMsg: "fallback_buttons: voice_call and flow buttons cannot be combined with other button types",
+		},
 	}
 
 	for _, tt := range tests {
