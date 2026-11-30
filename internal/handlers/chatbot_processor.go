@@ -20,7 +20,23 @@ import (
 	"gorm.io/gorm"
 )
 
-const chatbotSettingsFlowTokenPrefix = "chatbot_settings_"
+const (
+	chatbotSettingsFlowTokenSource       = "settings"
+	legacyChatbotSettingsFlowTokenPrefix = "chatbot_settings_"
+)
+
+func isChatbotSettingsFlowToken(token string) bool {
+	if strings.HasPrefix(token, legacyChatbotSettingsFlowTokenPrefix) {
+		return true
+	}
+
+	// Graph-node tokens end with a numeric timestamp, so a node named
+	// "settings" still cannot be confused with a standalone Flow.
+	parts := strings.SplitN(token, "_", 4)
+	return len(parts) == 4 && parts[0] == "chatbot" &&
+		parts[2] == chatbotSettingsFlowTokenSource &&
+		uuid.Validate(parts[1]) == nil && uuid.Validate(parts[3]) == nil
+}
 
 func redactURLForLog(raw string) string {
 	parsed, err := url.Parse(raw)
@@ -210,7 +226,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 
 	// Greeting and fallback flows are standalone. The submission is already
 	// saved above and should not trigger another automated message.
-	if messageType == "nfm_reply" && strings.HasPrefix(mapString(flowResponseData, "flow_token"), chatbotSettingsFlowTokenPrefix) {
+	if messageType == "nfm_reply" && isChatbotSettingsFlowToken(mapString(flowResponseData, "flow_token")) {
 		return
 	}
 
@@ -337,7 +353,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	// Send greeting message for new sessions (only if no flow was triggered)
 	if isNewSession && settings.DefaultResponse != "" {
 		a.Log.Info("New session - sending greeting message", "contact", contact.PhoneNumber)
-		if err := a.sendChatbotSettingsMessage(account, contact, settings.DefaultResponse, settings.GreetingButtons); err != nil {
+		if err := a.sendChatbotSettingsMessage(account, contact, session.ID, settings.DefaultResponse, settings.GreetingButtons); err != nil {
 			a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
 		}
 		a.logSessionMessage(session.ID, models.DirectionOutgoing, settings.DefaultResponse, "greeting")
@@ -388,7 +404,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	// Greeting is already sent for new sessions above
 	if settings.FallbackMessage != "" && !isNewSession {
 		a.Log.Info("Sending fallback message", "response", settings.FallbackMessage)
-		if err := a.sendChatbotSettingsMessage(account, contact, settings.FallbackMessage, settings.FallbackButtons); err != nil {
+		if err := a.sendChatbotSettingsMessage(account, contact, session.ID, settings.FallbackMessage, settings.FallbackButtons); err != nil {
 			a.Log.Error("Failed to send fallback message", "error", err, "contact", contact.PhoneNumber)
 		}
 		a.logSessionMessage(session.ID, models.DirectionOutgoing, settings.FallbackMessage, "fallback_response")
@@ -397,7 +413,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 }
 
-func (a *App) sendChatbotSettingsMessage(account *models.WhatsAppAccount, contact *models.Contact, body string, rawButtons models.JSONBArray) error {
+func (a *App) sendChatbotSettingsMessage(account *models.WhatsAppAccount, contact *models.Contact, sessionID uuid.UUID, body string, rawButtons models.JSONBArray) error {
 	buttons := make([]map[string]any, 0, len(rawButtons))
 	for _, raw := range rawButtons {
 		if button, ok := raw.(map[string]any); ok {
@@ -417,7 +433,7 @@ func (a *App) sendChatbotSettingsMessage(account *models.WhatsAppAccount, contac
 			return fmt.Errorf("load chatbot WhatsApp Flow: %w", err)
 		}
 
-		token := chatbotSettingsFlowTokenPrefix + uuid.NewString()
+		token := fmt.Sprintf("chatbot_%s_%s_%s", sessionID, chatbotSettingsFlowTokenSource, uuid.New())
 		return a.sendAndSaveFlowMessage(account, contact, flow.MetaFlowID, "", body,
 			strings.TrimSpace(mapString(button, "title")), token, firstWhatsAppFlowScreen(flow))
 	}

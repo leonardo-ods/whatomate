@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,11 +112,17 @@ func TestProcessIncomingMessage_GreetingAndFallbackWhatsAppFlows(t *testing.T) {
 		app.processIncomingMessageFull(account.PhoneID, msg, "")
 	}
 	sendInbound(`{"type":"text","text":{"body":"Hello"}}`)
+
+	var session models.ChatbotSession
+	require.NoError(t, app.DB.Where("organization_id = ? AND contact_id = ?", org.ID, contact.ID).
+		First(&session).Error)
+	require.Len(t, sent, 1)
+
 	sendInbound(`{"type":"text","text":{"body":"I need help"}}`)
 
 	require.Len(t, sent, 2)
-	var flowToken string
-	for _, want := range []struct{ flowID, cta, body, screen string }{
+	flowTokens := make([]string, 2)
+	for i, want := range []struct{ flowID, cta, body, screen string }{
 		{"111", "Get started", "Welcome!", "WELCOME"},
 		{"222", "Get support", "Need help?", "SUPPORT"},
 	} {
@@ -130,10 +137,19 @@ func TestProcessIncomingMessage_GreetingAndFallbackWhatsAppFlows(t *testing.T) {
 		assert.Equal(t, want.flowID, params["flow_id"])
 		assert.Equal(t, want.cta, params["flow_cta"])
 		assert.Equal(t, want.screen, params["flow_action_payload"].(map[string]any)["screen"])
-		flowToken = params["flow_token"].(string)
+		flowTokens[i] = params["flow_token"].(string)
+		parts := strings.Split(flowTokens[i], "_")
+		require.Len(t, parts, 4)
+		assert.Equal(t, "chatbot", parts[0])
+		assert.Equal(t, session.ID.String(), parts[1])
+		assert.Equal(t, "settings", parts[2])
+		assert.NoError(t, uuid.Validate(parts[3]))
 	}
+	assert.NotEqual(t, flowTokens[0], flowTokens[1], "each Flow send has a unique token")
 
-	sendInbound(`{"type":"interactive","interactive":{"type":"nfm_reply","nfm_reply":{"body":"Sent","response_json":"{\"flow_token\":\"` + flowToken + `\"}"}}}`)
+	for _, flowToken := range append(flowTokens, "chatbot_settings_"+uuid.NewString()) {
+		sendInbound(`{"type":"interactive","interactive":{"type":"nfm_reply","nfm_reply":{"body":"Sent","response_json":"{\"flow_token\":\"` + flowToken + `\"}"}}}`)
+	}
 	assert.Empty(t, sent, "a standalone submission must not reopen the fallback flow")
 
 	var saved []models.Message
@@ -142,6 +158,11 @@ func TestProcessIncomingMessage_GreetingAndFallbackWhatsAppFlows(t *testing.T) {
 	require.Len(t, saved, 2)
 	assert.Equal(t, models.MessageTypeFlow, saved[0].MessageType)
 	assert.Equal(t, models.MessageTypeFlow, saved[1].MessageType)
+}
+
+func TestIsChatbotSettingsFlowToken_NodeNamedSettings(t *testing.T) {
+	token := "chatbot_" + uuid.NewString() + "_settings_1760000000000000000"
+	assert.False(t, isChatbotSettingsFlowToken(token))
 }
 
 // =============================================================================
