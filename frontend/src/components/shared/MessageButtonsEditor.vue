@@ -49,28 +49,34 @@ const hasVoiceCallButton = computed(() => props.buttons.some((b) => b.type === '
 const hasFlowButton = computed(() => props.buttons.some((b) => b.type === 'flow'))
 const isExclusive = computed(() => hasVoiceCallButton.value || hasFlowButton.value)
 
-// Published flows for the picker. Loaded once when the flow type is allowed.
 const publishedFlows = ref<{ meta_flow_id: string; name: string }[]>([])
-onMounted(async () => {
-  if (!props.allowedTypes.includes('flow')) return
+const flowLoadState = ref<'loading' | 'loaded' | 'error'>('loading')
+
+onMounted(() => {
+  if (props.allowedTypes.includes('flow')) void loadPublishedFlows()
+})
+
+async function loadPublishedFlows() {
+  flowLoadState.value = 'loading'
   try {
     const limit = 100
     const flows: typeof publishedFlows.value = []
     for (let page = 1; ; page++) {
-      const { data } = await flowsService.list({ status: 'PUBLISHED', limit, page })
-      const items = data?.flows ?? []
+      const response = await flowsService.list({ status: 'PUBLISHED', limit, page })
+      const { flows: items, total } = response.data.data
       for (const flow of items) {
         if (flow.status === 'PUBLISHED' && flow.meta_flow_id) {
           flows.push({ meta_flow_id: flow.meta_flow_id, name: flow.name })
         }
       }
-      if (items.length < limit || page * limit >= (data?.total ?? Infinity)) break
+      if (items.length < limit || page * limit >= total) break
     }
     publishedFlows.value = flows
+    flowLoadState.value = 'loaded'
   } catch {
-    publishedFlows.value = []
+    flowLoadState.value = 'error'
   }
-})
+}
 
 const effectiveMax = computed(() => {
   if (isExclusive.value) return 1
@@ -268,13 +274,24 @@ function typeIcon(type?: string) {
           <select
             :value="btn.flow_id || ''"
             :aria-label="$t('flowBuilder.selectPublishedFlow', 'Select a published flow…')"
-            :disabled="disabled"
+            :disabled="disabled || flowLoadState !== 'loaded'"
             @change="updateButton(idx, { flow_id: ($event.target as HTMLSelectElement).value })"
           >
             <option value="" disabled>{{ $t('flowBuilder.selectPublishedFlow', 'Select a published flow…') }}</option>
             <option v-for="f in publishedFlows" :key="f.meta_flow_id" :value="f.meta_flow_id">{{ f.name }}</option>
           </select>
-          <small v-if="publishedFlows.length === 0" class="text-light">
+          <small v-if="flowLoadState === 'loading'" class="text-light" role="status">
+            {{ $t('common.loading') }}
+          </small>
+          <div v-else-if="flowLoadState === 'error'" class="hstack gap-2">
+            <small class="text-light" role="status">
+              {{ $t('flowBuilder.loadPublishedFlowsError', 'Could not load published flows.') }}
+            </small>
+            <button type="button" class="outline small" @click="loadPublishedFlows">
+              {{ $t('common.retry') }}
+            </button>
+          </div>
+          <small v-else-if="publishedFlows.length === 0" class="text-light">
             {{ $t('flowBuilder.noPublishedFlows', 'No published flows available. Publish a flow first.') }}
           </small>
           <small v-else class="text-light">

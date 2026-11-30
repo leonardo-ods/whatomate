@@ -2334,6 +2334,7 @@
     "flowButton": "WhatsApp Flow",
     "openFlow": "Abrir",
     "selectPublishedFlow": "Selecione um fluxo publicado…",
+    "loadPublishedFlowsError": "Não foi possível carregar os fluxos publicados.",
     "noPublishedFlows": "Nenhum fluxo publicado disponível. Publique um fluxo primeiro.",
     "flowCtaHint": "O cliente verá o título acima no botão.",
     "urlButton": "URL",
