@@ -19,6 +19,7 @@ type ChatbotSettingsResponse struct {
 	Enabled                      bool              `json:"enabled"`
 	GreetingMessage              string            `json:"greeting_message"`
 	GreetingButtons              []map[string]any  `json:"greeting_buttons"`
+	GreetingTriggerTypes         []string          `json:"greeting_trigger_types"`
 	FallbackMessage              string            `json:"fallback_message"`
 	FallbackButtons              []map[string]any  `json:"fallback_buttons"`
 	SessionTimeoutMinutes        int               `json:"session_timeout_minutes"`
@@ -181,6 +182,7 @@ func (a *App) GetChatbotSettings(r *fastglue.Request) error {
 		Enabled:               settings.IsEnabled,
 		GreetingMessage:       settings.DefaultResponse,
 		GreetingButtons:       greetingButtons,
+		GreetingTriggerTypes:  settings.GreetingTriggerTypes,
 		FallbackMessage:       settings.FallbackMessage,
 		FallbackButtons:       fallbackButtons,
 		SessionTimeoutMinutes: settings.SessionTimeoutMins,
@@ -229,6 +231,7 @@ func chatbotMessagesSnapshot(s *models.ChatbotSettings) map[string]any {
 		"enabled":                 s.IsEnabled,
 		"greeting_message":        s.DefaultResponse,
 		"greeting_buttons":        s.GreetingButtons,
+		"greeting_trigger_types":  s.GreetingTriggerTypes,
 		"fallback_message":        s.FallbackMessage,
 		"fallback_buttons":        s.FallbackButtons,
 		"session_timeout_minutes": s.SessionTimeoutMins,
@@ -297,6 +300,7 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 		Enabled                      *bool              `json:"enabled"`
 		GreetingMessage              *string            `json:"greeting_message"`
 		GreetingButtons              *[]map[string]any  `json:"greeting_buttons"`
+		GreetingTriggerTypes         json.RawMessage    `json:"greeting_trigger_types"`
 		FallbackMessage              *string            `json:"fallback_message"`
 		FallbackButtons              *[]map[string]any  `json:"fallback_buttons"`
 		SessionTimeoutMinutes        *int               `json:"session_timeout_minutes"`
@@ -332,6 +336,20 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid request body", nil, "")
+	}
+
+	var greetingTriggerTypes []string
+	if req.GreetingTriggerTypes != nil {
+		if err := json.Unmarshal(req.GreetingTriggerTypes, &greetingTriggerTypes); err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "greeting_trigger_types must be an array of message types or null", nil, "")
+		}
+		for _, triggerType := range greetingTriggerTypes {
+			switch triggerType {
+			case "text", "button_reply", "template_flow", "image", "video", "audio", "document", "sticker", "location", "contacts":
+			default:
+				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid greeting_trigger_types value: "+triggerType, nil, "")
+			}
+		}
 	}
 
 	// The greeting and fallback buttons go out as free-form interactive
@@ -390,7 +408,7 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 	// Track which tabs the request touched so we only write audit entries
 	// for tabs the user actually submitted.
 	messagesTouched := req.Enabled != nil || req.GreetingMessage != nil ||
-		req.GreetingButtons != nil || req.FallbackMessage != nil ||
+		req.GreetingButtons != nil || req.GreetingTriggerTypes != nil || req.FallbackMessage != nil ||
 		req.FallbackButtons != nil || req.SessionTimeoutMinutes != nil
 	agentsTouched := req.AllowAgentQueuePickup != nil || req.AssignToSameAgent != nil ||
 		req.AgentCurrentConversationOnly != nil
@@ -419,6 +437,9 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 			buttons[i] = btn
 		}
 		settings.GreetingButtons = buttons
+	}
+	if req.GreetingTriggerTypes != nil {
+		settings.GreetingTriggerTypes = greetingTriggerTypes
 	}
 	if req.FallbackMessage != nil {
 		settings.FallbackMessage = *req.FallbackMessage

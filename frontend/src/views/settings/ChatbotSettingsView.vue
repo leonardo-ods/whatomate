@@ -71,6 +71,7 @@ const defaultBusinessHours: BusinessHour[] = [
 const chatbotSettings = ref({
   greeting_message: '',
   greeting_buttons: [] as ButtonConfig[],
+  greeting_trigger_types: null as string[] | null,
   fallback_message: '',
   fallback_buttons: [] as ButtonConfig[],
   session_timeout_minutes: 30,
@@ -81,6 +82,29 @@ const chatbotSettings = ref({
   allow_agent_queue_pickup: true,
   assign_to_same_agent: true,
   agent_current_conversation_only: false
+})
+
+const greetingTypes = [
+  { value: 'text', label: 'chatbotSettings.greetingTriggerText' },
+  { value: 'button_reply', label: 'chatbotSettings.greetingTriggerButtonReply' },
+  { value: 'template_flow', label: 'chatbotSettings.greetingTriggerTemplateFlow' },
+  { value: 'location', label: 'chat.location' },
+  { value: 'contacts', label: 'chat.contact' },
+]
+const greetingMediaTypes = ['image', 'video', 'audio', 'document', 'sticker']
+const customGreetingTriggers = computed({
+  get: () => chatbotSettings.value.greeting_trigger_types !== null,
+  set: (custom: boolean) => {
+    chatbotSettings.value.greeting_trigger_types = custom ? greetingTypes.map(type => type.value) : null
+  },
+})
+const allGreetingMedia = computed({
+  get: () => greetingMediaTypes.every(type => chatbotSettings.value.greeting_trigger_types?.includes(type)),
+  set: (checked: boolean) => {
+    const otherTypes = (chatbotSettings.value.greeting_trigger_types ?? [])
+      .filter(type => !greetingMediaTypes.includes(type))
+    chatbotSettings.value.greeting_trigger_types = checked ? [...otherTypes, ...greetingMediaTypes] : otherTypes
+  },
 })
 
 // AI Settings
@@ -181,6 +205,7 @@ onMounted(async () => {
       chatbotSettings.value = {
         greeting_message: chatbotData.settings.greeting_message || '',
         greeting_buttons: chatbotData.settings.greeting_buttons || [],
+        greeting_trigger_types: chatbotData.settings.greeting_trigger_types ?? null,
         fallback_message: chatbotData.settings.fallback_message || '',
         fallback_buttons: chatbotData.settings.fallback_buttons || [],
         session_timeout_minutes: chatbotData.settings.session_timeout_minutes || 30,
@@ -249,6 +274,7 @@ async function saveMessagesSettings() {
     await chatbotService.updateSettings({
       greeting_message: chatbotSettings.value.greeting_message,
       greeting_buttons: chatbotSettings.value.greeting_buttons,
+      greeting_trigger_types: chatbotSettings.value.greeting_trigger_types,
       fallback_message: chatbotSettings.value.fallback_message,
       fallback_buttons: chatbotSettings.value.fallback_buttons,
       session_timeout_minutes: chatbotSettings.value.session_timeout_minutes
@@ -411,6 +437,39 @@ function removeEscalationUser(userId: string) {
                   :allowed-types="['reply', 'url', 'flow']"
                   @update:buttons="chatbotSettings.greeting_buttons = $event"
                 />
+              </div>
+              <label data-field>
+                <span class="hstack justify-between">
+                  <span>{{ $t('chatbotSettings.greetingTriggersCustomize') }}</span>
+                  <input v-model="customGreetingTriggers" type="checkbox" role="switch" />
+                </span>
+                <small data-hint>
+                  {{ $t(customGreetingTriggers ? 'chatbotSettings.greetingTriggersHint' : 'chatbotSettings.greetingTriggersDefault') }}
+                </small>
+              </label>
+              <div v-if="customGreetingTriggers" class="vstack gap-2">
+                <fieldset>
+                  <legend>{{ $t('chatbotSettings.greetingTriggersLabel') }}</legend>
+                  <div class="hstack gap-4">
+                    <label v-for="type in greetingTypes" :key="type.value" class="hstack gap-1">
+                      <input v-model="chatbotSettings.greeting_trigger_types" type="checkbox" :value="type.value" />
+                      {{ $t(type.label) }}
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset>
+                  <legend>{{ $t('chatbotSettings.greetingTriggerMedia') }}</legend>
+                  <div class="hstack gap-4">
+                    <label class="hstack gap-1">
+                      <input v-model="allGreetingMedia" type="checkbox" />
+                      {{ $t('chatbotSettings.greetingTriggerAllMedia') }}
+                    </label>
+                    <label v-for="type in greetingMediaTypes" :key="type" class="hstack gap-1">
+                      <input v-model="chatbotSettings.greeting_trigger_types" type="checkbox" :value="type" />
+                      {{ $t('chat.' + type) }}
+                    </label>
+                  </div>
+                </fieldset>
               </div>
               <hr>
               <div data-field>
