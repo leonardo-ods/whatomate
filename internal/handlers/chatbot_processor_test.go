@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +164,92 @@ func TestProcessIncomingMessage_GreetingAndFallbackWhatsAppFlows(t *testing.T) {
 func TestIsChatbotSettingsFlowToken_NodeNamedSettings(t *testing.T) {
 	token := "chatbot_" + uuid.NewString() + "_settings_1760000000000000000"
 	assert.False(t, isChatbotSettingsFlowToken(token))
+}
+
+func TestProcessIncomingMessage_GreetingTriggerTypes(t *testing.T) {
+	app := newProcessorTestApp(t)
+	if app.Redis == nil {
+		t.Skip("TEST_REDIS_URL not set")
+	}
+	app.Config = &config.Config{}
+	t.Cleanup(app.wg.Wait)
+	org, account := createProcessorTestOrg(t, app)
+	role := testutil.CreateTestRoleWithKeys(t, app.DB, org.ID, "chatbot-editor", []string{"settings.chatbot:write"})
+	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
+
+	const (
+		text             = `{"type":"text","text":{"body":"Hello"}}`
+		audio            = `{"type":"audio","audio":{"id":"audio-123","mime_type":"audio/ogg"}}`
+		imageWithCaption = `{"type":"image","image":{"id":"image-123","mime_type":"image/jpeg","caption":"Hello"}}`
+		templateReply    = `{"type":"interactive","context":{"id":"%s"},"interactive":{"type":"nfm_reply","nfm_reply":{"body":%q,"response_json":"{}"}}}`
+	)
+
+	for _, tc := range []struct {
+		name         string
+		types        []string
+		message      string
+		source       models.MessageType
+		body         string
+		omitTypes    bool
+		wantGreeting bool
+	}{
+		{name: "default text", message: text, omitTypes: true, wantGreeting: true},
+		{name: "default media caption", message: imageWithCaption, wantGreeting: true},
+		{name: "default ignores audio", message: audio},
+		{name: "default flow reply with body", source: models.MessageTypeTemplate, body: "Sent", wantGreeting: true},
+		{name: "default skips flow reply without body", source: models.MessageTypeTemplate},
+		{name: "custom audio", types: []string{"audio"}, message: audio, wantGreeting: true},
+		{name: "caption still counts as image", types: []string{"text"}, message: imageWithCaption},
+		{name: "custom template flow without body", types: []string{"template_flow"}, source: models.MessageTypeTemplate, wantGreeting: true},
+		{name: "interactive flow is not a template", types: []string{"template_flow"}, source: models.MessageTypeFlow, body: "Sent"},
+		{name: "empty selection disables greeting", types: []string{}, message: text},
+		{name: "omitting types preserves selection", types: []string{}, message: text, omitTypes: true},
+		{name: "reset restores default", message: text, wantGreeting: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{
+				"enabled":          true,
+				"greeting_message": "Welcome!",
+			}
+			if !tc.omitTypes {
+				payload["greeting_trigger_types"] = tc.types
+			}
+			req := testutil.NewJSONRequest(t, payload)
+			testutil.SetAuthContext(req, org.ID, user.ID)
+			require.NoError(t, app.UpdateChatbotSettings(req))
+			require.Equal(t, http.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+			settings, err := app.getChatbotSettingsCached(org.ID, account.Name)
+			require.NoError(t, err)
+			assert.Equal(t, tc.types, settings.GreetingTriggerTypes)
+
+			contact := testutil.CreateTestContact(t, app.DB, org.ID)
+			raw := tc.message
+			if tc.source != "" {
+				sourceID := "wamid." + uuid.NewString()
+				require.NoError(t, app.DB.Create(&models.Message{
+					OrganizationID: org.ID, ContactID: contact.ID, WhatsAppAccount: account.Name,
+					WhatsAppMessageID: sourceID, Direction: models.DirectionOutgoing, MessageType: tc.source,
+					Status: models.MessageStatusSent,
+				}).Error)
+				raw = fmt.Sprintf(templateReply, sourceID, tc.body)
+			}
+
+			for range 2 {
+				msg := IncomingTextMessage{From: contact.PhoneNumber, ID: "wamid." + uuid.NewString()}
+				require.NoError(t, json.Unmarshal([]byte(raw), &msg))
+				app.processIncomingMessageFull(account.PhoneID, msg, "")
+			}
+			var count int64
+			require.NoError(t, app.DB.Model(&models.Message{}).
+				Where("contact_id = ? AND direction = ? AND content = ?", contact.ID, models.DirectionOutgoing, "Welcome!").
+				Count(&count).Error)
+			if tc.wantGreeting {
+				assert.EqualValues(t, 1, count)
+			} else {
+				assert.Zero(t, count)
+			}
+		})
+	}
 }
 
 // =============================================================================

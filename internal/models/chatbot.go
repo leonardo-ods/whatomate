@@ -95,8 +95,10 @@ type ChatbotSettings struct {
 	// buttons; sendAndSaveInteractiveButtons enforces WhatsApp's rule that the
 	// two kinds cannot be mixed in one message.
 	GreetingButtons JSONBArray `gorm:"type:jsonb;default:'[]'" json:"greeting_buttons"`
-	FallbackMessage string     `gorm:"type:text" json:"fallback_message"`
-	FallbackButtons JSONBArray `gorm:"type:jsonb;default:'[]'" json:"fallback_buttons"`
+	// Nil keeps the original text-content rule. An empty list disables greetings.
+	GreetingTriggerTypes []string   `gorm:"type:jsonb;serializer:json" json:"greeting_trigger_types"`
+	FallbackMessage      string     `gorm:"type:text" json:"fallback_message"`
+	FallbackButtons      JSONBArray `gorm:"type:jsonb;default:'[]'" json:"fallback_buttons"`
 
 	// Embedded configs (all fields stored in same table)
 	BusinessHours    BusinessHoursConfig    `gorm:"embedded"`

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -270,9 +271,19 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 		}
 	}
 
-	// Only process text and interactive messages for chatbot
+	greetingAllowed := settings.DefaultResponse != "" &&
+		a.matchesGreetingTrigger(settings, account, contact, extracted, replyToWAMID)
+
+	// Without text, only explicitly selected greeting triggers can start a session.
 	if messageText == "" {
-		a.Log.Debug("Skipping message with no text content for chatbot", "type", msg.Type)
+		if greetingAllowed {
+			session, isNewSession := a.getOrCreateSession(account.OrganizationID, contact.ID, account.Name, msg.From, settings.SessionTimeoutMins)
+			if isNewSession {
+				a.sendChatbotGreeting(account, contact, session.ID, settings)
+			}
+		} else {
+			a.Log.Debug("Skipping message with no text content for chatbot", "type", msg.Type)
+		}
 		return
 	}
 
@@ -351,12 +362,8 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 
 	// Send greeting message for new sessions (only if no flow was triggered)
-	if isNewSession && settings.DefaultResponse != "" {
-		a.Log.Info("New session - sending greeting message", "contact", contact.PhoneNumber)
-		if err := a.sendChatbotSettingsMessage(account, contact, session.ID, settings.DefaultResponse, settings.GreetingButtons); err != nil {
-			a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
-		}
-		a.logSessionMessage(session.ID, models.DirectionOutgoing, settings.DefaultResponse, "greeting")
+	if isNewSession && greetingAllowed {
+		a.sendChatbotGreeting(account, contact, session.ID, settings)
 		return // After greeting, don't process further for new sessions
 	}
 
@@ -411,6 +418,32 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	} else if !isNewSession {
 		a.Log.Info("No fallback message configured for existing session")
 	}
+}
+
+func (a *App) matchesGreetingTrigger(settings *models.ChatbotSettings, account *models.WhatsAppAccount, contact *models.Contact, message ExtractedMessage, replyToWAMID string) bool {
+	if settings.GreetingTriggerTypes == nil {
+		return message.Text != ""
+	}
+	if message.Type != "nfm_reply" {
+		return slices.Contains(settings.GreetingTriggerTypes, message.Type)
+	}
+	if replyToWAMID == "" || !slices.Contains(settings.GreetingTriggerTypes, "template_flow") {
+		return false
+	}
+
+	var original models.Message
+	return a.DB.Select("id").Where(
+		"whats_app_message_id = ? AND organization_id = ? AND contact_id = ? AND whats_app_account = ? AND direction = ? AND message_type = ?",
+		replyToWAMID, account.OrganizationID, contact.ID, account.Name, models.DirectionOutgoing, models.MessageTypeTemplate,
+	).Take(&original).Error == nil
+}
+
+func (a *App) sendChatbotGreeting(account *models.WhatsAppAccount, contact *models.Contact, sessionID uuid.UUID, settings *models.ChatbotSettings) {
+	a.Log.Info("New session - sending greeting message", "contact", contact.PhoneNumber)
+	if err := a.sendChatbotSettingsMessage(account, contact, sessionID, settings.DefaultResponse, settings.GreetingButtons); err != nil {
+		a.Log.Error("Failed to send greeting message", "error", err, "contact", contact.PhoneNumber)
+	}
+	a.logSessionMessage(sessionID, models.DirectionOutgoing, settings.DefaultResponse, "greeting")
 }
 
 func (a *App) sendChatbotSettingsMessage(account *models.WhatsAppAccount, contact *models.Contact, sessionID uuid.UUID, body string, rawButtons models.JSONBArray) error {
