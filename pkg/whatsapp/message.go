@@ -459,10 +459,9 @@ func BuildTemplateComponents(
 	return components, nil
 }
 
-// AutoButtonComponents generates button components for button types that require
-// server-generated parameters (FLOW needs flow_token, OTP needs the code).
-// These are auto-generated and don't require user input.
-func AutoButtonComponents(templateButtons []any) []map[string]any {
+// AutoButtonComponents builds Flow button components. Button parameters are keyed
+// by index. A missing or empty Flow token is generated automatically.
+func AutoButtonComponents(templateButtons []any, buttonParams map[string]string) []map[string]any {
 	if len(templateButtons) == 0 {
 		return nil
 	}
@@ -478,15 +477,20 @@ func AutoButtonComponents(templateButtons []any) []map[string]any {
 
 		switch t {
 		case "FLOW":
+			index := strconv.Itoa(i)
+			token := buttonParams[index]
+			if token == "" {
+				token = fmt.Sprintf("flow_%d", time.Now().UnixNano())
+			}
 			components = append(components, map[string]any{
 				"type":     "button",
 				"sub_type": "flow",
-				"index":    fmt.Sprintf("%d", i),
+				"index":    index,
 				"parameters": []map[string]any{
 					{
 						"type": "action",
 						"action": map[string]any{
-							"flow_token": fmt.Sprintf("flow_%d", time.Now().UnixNano()),
+							"flow_token": token,
 						},
 					},
 				},

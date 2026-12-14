@@ -1,7 +1,9 @@
 package handlers_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
+	"github.com/zerodha/fastglue"
 )
 
 // createTestTemplate creates an approved template in the database.
@@ -787,6 +790,98 @@ func TestApp_SendTemplateMessage(t *testing.T) {
 		_, hasInteractive := data["interactive_data"]
 		assert.False(t, hasInteractive, "interactive_data should not be present for template without buttons")
 	})
+}
+
+func TestApp_SendTemplateMessage_FlowToken(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		params    map[string]string
+		multipart bool
+		wantToken string
+	}{
+		{name: "custom JSON token", params: map[string]string{"1": "flow-session-json"}, wantToken: "flow-session-json"},
+		{name: "custom multipart token", params: map[string]string{"1": "flow-session-form"}, multipart: true, wantToken: "flow-session-form"},
+		{name: "missing token"},
+		{name: "empty token", params: map[string]string{"1": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mockServer := newMockWhatsAppServer()
+			defer mockServer.close()
+
+			app := newMsgTestApp(t, mockServer)
+			org := testutil.CreateTestOrganization(t, app.DB)
+			adminRole := testutil.CreateAdminRole(t, app.DB, org.ID)
+			user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&adminRole.ID))
+			account := createTestAccount(t, app, org.ID)
+			contact := testutil.CreateTestContactWith(t, app.DB, org.ID, testutil.WithContactAccount(account.Name))
+			tpl := createTestTemplate(t, app, org.ID, account.Name)
+			buttons := models.JSONBArray{
+				map[string]any{"type": "QUICK_REPLY", "text": "Later"},
+				map[string]any{"type": "FLOW", "text": "Open", "flow_id": "1234"},
+			}
+			require.NoError(t, app.DB.Model(tpl).Updates(map[string]any{
+				"body_content": "Open the form.",
+				"buttons":      buttons,
+			}).Error)
+
+			var req *fastglue.Request
+			if tc.multipart {
+				var body bytes.Buffer
+				form := multipart.NewWriter(&body)
+				params, err := json.Marshal(tc.params)
+				require.NoError(t, err)
+				require.NoError(t, form.WriteField("contact_id", contact.ID.String()))
+				require.NoError(t, form.WriteField("template_id", tpl.ID.String()))
+				require.NoError(t, form.WriteField("button_params", string(params)))
+				require.NoError(t, form.Close())
+				req = testutil.NewRequest(t)
+				req.RequestCtx.Request.Header.SetMethod(fasthttp.MethodPost)
+				req.RequestCtx.Request.Header.SetContentType(form.FormDataContentType())
+				req.RequestCtx.Request.SetBody(body.Bytes())
+			} else {
+				payload := map[string]any{
+					"contact_id":  contact.ID.String(),
+					"template_id": tpl.ID.String(),
+				}
+				if tc.params != nil {
+					payload["button_params"] = tc.params
+				}
+				req = testutil.NewJSONRequest(t, payload)
+			}
+			testutil.SetAuthContext(req, org.ID, user.ID)
+
+			require.NoError(t, app.SendTemplateMessage(req))
+			require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+			app.WaitForBackgroundTasks()
+
+			require.Len(t, mockServer.sentMessages, 1)
+			template, ok := mockServer.sentMessages[0]["template"].(map[string]any)
+			require.True(t, ok)
+			components, ok := template["components"].([]any)
+			require.True(t, ok)
+			require.Len(t, components, 1)
+			button, ok := components[0].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "flow", button["sub_type"])
+			assert.Equal(t, "1", button["index"])
+			params, ok := button["parameters"].([]any)
+			require.True(t, ok)
+			require.Len(t, params, 1)
+			param, ok := params[0].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "action", param["type"])
+			action, ok := param["action"].(map[string]any)
+			require.True(t, ok)
+			if tc.wantToken == "" {
+				assert.Regexp(t, `^flow_[0-9]+$`, action["flow_token"])
+			} else {
+				assert.Equal(t, tc.wantToken, action["flow_token"])
+			}
+		})
+	}
 }
 
 func TestApp_SendTemplateMessage_Permissions(t *testing.T) {

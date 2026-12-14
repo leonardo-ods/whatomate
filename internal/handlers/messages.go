@@ -64,7 +64,7 @@ type OutgoingMessageRequest struct {
 	HeaderParams        map[string]string // Header-only param values; falls back to BodyParams if empty (used for TEXT headers with a {{var}})
 	HeaderMediaID       string            // WhatsApp media ID for template header (IMAGE/VIDEO/DOCUMENT)
 	HeaderMediaFilename string            // Filename — required by Meta for DOCUMENT headers
-	ButtonURLParams     map[string]string // Button index (as string) -> dynamic URL param value
+	ButtonParams        map[string]string // Button index (as string) -> parameter value
 
 	// WhatsApp Flow messages
 	FlowID          string // Meta Flow ID
@@ -214,11 +214,11 @@ func (a *App) SendOutgoingMessage(ctx context.Context, req OutgoingMessageReques
 			if err != nil {
 				return "", fmt.Errorf("failed to build template components: %w", err)
 			}
-			// Add auto-generated button components (Flow needs flow_token)
-			flowComponents := whatsapp.AutoButtonComponents(req.Template.Buttons)
+			// Add Flow button components with caller-supplied or generated tokens.
+			flowComponents := whatsapp.AutoButtonComponents(req.Template.Buttons, req.ButtonParams)
 			components = append(components, flowComponents...)
 			// Add URL/COPY_CODE button components with dynamic params
-			buttonComponents := whatsapp.ButtonURLParamsToComponents(req.ButtonURLParams, req.Template.Buttons)
+			buttonComponents := whatsapp.ButtonURLParamsToComponents(req.ButtonParams, req.Template.Buttons)
 			components = append(components, buttonComponents...)
 			return a.WhatsApp.SendTemplateMessage(sendCtx, waAccount, rcpt, req.Template.Name, req.Template.Language, components)
 
@@ -368,7 +368,7 @@ func (a *App) buildInteractiveData(req OutgoingMessageRequest) models.JSONB {
 			if resolved["type"] == "URL" {
 				if urlStr, ok := resolved["url"].(string); ok {
 					idx := fmt.Sprintf("%d", i)
-					if val, exists := req.ButtonURLParams[idx]; exists {
+					if val, exists := req.ButtonParams[idx]; exists {
 						resolved["url"] = templateutil.ParameterPattern.ReplaceAllString(urlStr, val)
 					}
 				}
@@ -638,7 +638,7 @@ type SendTemplateMessageRequest struct {
 	TemplateName   string            `json:"template_name"`   // Template name
 	TemplateID     string            `json:"template_id"`     // Alternative: template UUID
 	TemplateParams map[string]string `json:"template_params"` // Named or positional params
-	ButtonParams   map[string]string `json:"button_params"`   // Button index -> dynamic URL param value
+	ButtonParams   map[string]string `json:"button_params"`   // Button index -> URL, code, or Flow token
 	AccountName    string            `json:"account_name"`    // Optional: specific WhatsApp account
 
 	// Header media for templates with IMAGE/VIDEO/DOCUMENT headers.
@@ -980,7 +980,7 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 		HeaderMediaFilename: headerMediaFilename,
 		MediaURL:            headerLocalPath,
 		MediaMimeType:       headerMimeType,
-		ButtonURLParams:     buttonParams,
+		ButtonParams:        buttonParams,
 	}
 
 	opts := DefaultSendOptions()

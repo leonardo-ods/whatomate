@@ -154,7 +154,7 @@ POST /api/messages/template
 | `template_id` | string | One of template_name or template_id | UUID of the template |
 | `template_params` | object | No | Named or positional body parameters |
 | `header_params` | object | No | Value for a TEXT header with a `{{var}}` (max 1). Keyed by the variable's name for named templates, or `"1"` for positional. Falls back to `template_params` if omitted. |
-| `button_params` | object | No | Dynamic URL button parameters (button index → value) |
+| `button_params` | object | No | Dynamic URL values, copy codes, or Flow tokens by zero-based button index |
 | `account_name` | string | No | Specific WhatsApp account to use |
 
 ### Examples
@@ -247,6 +247,22 @@ If your template has a URL button with a dynamic variable (e.g., `https://exampl
 <Aside type="note">
   The `button_params` key corresponds to the button's position index in the template (zero-based). For example, if the first button is a URL button with `{{1}}`, use `"0"` as the key. The value replaces the dynamic part of the URL.
 </Aside>
+
+**With a custom Flow token:**
+
+Set the value for the Flow button's zero-based index in `button_params`. The example uses a Flow as the first button. Whatomate generates a token if the value is missing or empty.
+
+```json
+{
+  "phone_number": "919876543210",
+  "template_name": "appointment_confirmation",
+  "button_params": {
+    "0": "appointment_7c21f2"
+  }
+}
+```
+
+For multipart requests, pass `button_params` as a JSON string, such as `{"0":"appointment_7c21f2"}`.
 
 ### Response
 
